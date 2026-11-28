@@ -1,16 +1,19 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import * as rbac from '../rbac';
 import * as util from '../util';
@@ -96,20 +99,19 @@ export class Model {
 
       ast.tokens = tokens;
     } else if (sec === 'm') {
-      const stringArguments = value.match(/\"(.*?)\"/g) || [];
-
-      stringArguments.forEach((n, index) => {
-        value = value.replace(n, `$<${index}>`);
-      });
-
       value = util.escapeAssertion(value);
 
-      stringArguments.forEach((n, index) => {
-        value = value.replace(`$<${index}>`, n);
-      });
+      const invalidOperators = /(?<![&|])&(?!&)|(?<![&|])\|(?!\|)|&{3,}|\|{3,}/g;
+      if (invalidOperators.test(value)) {
+        throw new Error(`Invalid operator in matcher`);
+      }
 
       ast.value = value;
     } else {
+      if (sec === 'g') {
+        const params = value.match(/\((.*?)\)/);
+        ast.paramsTokens = params ? params[1].split(',') : [];
+      }
       ast.value = util.escapeAssertion(value);
     }
 
@@ -500,26 +502,46 @@ export class Model {
   }
 
   /**
+   * effectForPolicyType returns the effect of the e section that pairs with ptype
+   * by suffix (p2 -> e2), falling back to the default e section.
+   */
+  private effectForPolicyType(ptype: string): string | undefined {
+    const effects = this.model.get('e');
+    return (effects?.get('e' + ptype.substring(1)) ?? effects?.get('e'))?.value;
+  }
+
+  /**
    * sort policies by subject hieraichy
    */
   public sortPoliciesBySubjectHierarchy(): void {
-    if (this.model.get('e')?.get('e')?.value !== EffectExpress.SUBJECT_PRIORITY) {
+    const ptypes = [...(this.model.get('p')?.keys() ?? [])].filter(
+      (ptype) => this.effectForPolicyType(ptype) === EffectExpress.SUBJECT_PRIORITY
+    );
+    if (ptypes.length === 0) {
       return;
     }
 
-    this.model.get('p')?.forEach((assertion, ptype) => {
+    const groupPolicies = this.model.get('g')?.get('g')?.policy;
+    if (!groupPolicies) {
+      return;
+    }
+
+    ptypes.forEach((ptype) => {
+      const assertion = this.model.get('p')?.get(ptype);
+      if (!assertion) {
+        return;
+      }
       const domainIndex = this.getFieldIndex(ptype, FieldIndex.Domain);
       const subIndex = this.getFieldIndex(ptype, FieldIndex.Subject);
-      // eslint-disable-next-line
-      const subjectHierarchyMap = this.getSubjectHierarchyMap(this.model.get('g')!.get('g')!.policy);
+      const subjectHierarchyMap = this.getSubjectHierarchyMap(groupPolicies);
 
       assertion.policy.sort((policyA, policyB) => {
         const domainA = domainIndex === -1 ? defaultDomain : policyA[domainIndex];
         const domainB = domainIndex === -1 ? defaultDomain : policyB[domainIndex];
-        // eslint-disable-next-line
-        const priorityA = subjectHierarchyMap.get(this.getNameWithDomain(domainA, policyA[subIndex]))!;
-        // eslint-disable-next-line
-        const priorityB = subjectHierarchyMap.get(this.getNameWithDomain(domainB, policyB[subIndex]))!;
+        // A subject that takes part in no "g" rule has no depth, so it sorts as a root would.
+        // Without the fallback the subtraction below yields NaN and scrambles the whole array.
+        const priorityA = subjectHierarchyMap.get(this.getNameWithDomain(domainA, policyA[subIndex])) ?? 0;
+        const priorityB = subjectHierarchyMap.get(this.getNameWithDomain(domainB, policyB[subIndex])) ?? 0;
         return priorityB - priorityA;
       });
     });

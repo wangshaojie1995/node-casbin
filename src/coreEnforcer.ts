@@ -1,18 +1,25 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
-import { compile, compileAsync, addBinaryOp } from 'expression-eval';
+import * as expressionEvaluator from '@casbin/expression-eval';
+
+// The CommonJS entry can provide a default at runtime; the bundler entry has named exports.
+const { compile, compileAsync, addBinaryOp, parse } = (Reflect.get(expressionEvaluator, 'default') ??
+  expressionEvaluator) as typeof expressionEvaluator;
 
 import { DefaultEffector, Effect, Effector } from './effect';
 import { FunctionMap, Model, newModelFromFile, PolicyOp } from './model';
@@ -25,6 +32,7 @@ import {
   generateGFunction,
   generateSyncedGFunction,
   getEvalValue,
+  keyMatchFunc,
   hasEval,
   replaceEval,
   generatorRunSync,
@@ -61,7 +69,20 @@ export class CoreEnforcer {
   protected autoSave = true;
   protected autoBuildRoleLinks = true;
   protected autoNotifyWatcher = true;
+  protected acceptJsonRequest = false;
   protected fs?: FileSystem;
+
+  // policyVersion changes whenever the policy, the role links or anything else that
+  // can change an enforcement decision changes, so that cached decisions can be dropped.
+  private policyVersion = 0;
+
+  protected getPolicyVersion(): number {
+    return this.policyVersion;
+  }
+
+  protected bumpPolicyVersion(): void {
+    this.policyVersion++;
+  }
 
   /**
    * setFileSystem sets a file system to read the model file or the policy file.
@@ -81,7 +102,7 @@ export class CoreEnforcer {
   private getExpression(asyncCompile: boolean, exp: string): Matcher {
     const matcherKey = `${asyncCompile ? 'ASYNC[' : 'SYNC['}${exp}]`;
 
-    addBinaryOp('in', 1, customIn);
+    addBinaryOp('in', 6, customIn);
 
     let expression = this.matcherMap.get(matcherKey);
     if (!expression) {
@@ -100,6 +121,7 @@ export class CoreEnforcer {
   public loadModel(): void {
     this.model = newModelFromFile(this.modelPath, this.fs);
     this.model.printModel();
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -118,6 +140,7 @@ export class CoreEnforcer {
    */
   public setModel(m: Model): void {
     this.model = m;
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -164,6 +187,7 @@ export class CoreEnforcer {
    */
   public setRoleManager(rm: RoleManager): void {
     this.rmMap.set('g', rm);
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -174,6 +198,7 @@ export class CoreEnforcer {
    */
   public setNamedRoleManager(ptype: string, rm: RoleManager): void {
     this.rmMap.set(ptype, rm);
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -197,6 +222,7 @@ export class CoreEnforcer {
    */
   public setEffector(eft: Effector): void {
     this.eft = eft;
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -204,15 +230,81 @@ export class CoreEnforcer {
    */
   public clearPolicy(): void {
     this.model.clearPolicy();
+    if (this.autoBuildRoleLinks) {
+      this.rmMap?.forEach((rm) => {
+        rm.clear().catch(() => undefined);
+      });
+    }
+    this.bumpPolicyVersion();
   }
 
   public initRmMap(): void {
     this.rmMap = new Map<string, RoleManager>();
     const rm = this.model.model.get('g');
     if (rm) {
-      for (const ptype of rm.keys()) {
-        this.rmMap.set(ptype, new DefaultRoleManager(10));
+      for (const [ptype, ast] of rm) {
+        const roleManager = new DefaultRoleManager(10);
+        this.rmMap.set(ptype, roleManager);
+        const count = (ast.value.match(/_/g) || []).length - ast.paramsTokens.length;
+        if (count === 3 && this.usesKeyMatchForDomain(ptype)) {
+          roleManager.addDomainMatchingFunc(keyMatchFunc);
+        }
       }
+    }
+  }
+
+  private usesKeyMatchForDomain(ptype: string): boolean {
+    const requestTokens = this.model.model.get('r')?.get('r')?.tokens ?? [];
+    const policyTokens = this.model.model.get('p')?.get('p')?.tokens ?? [];
+    const matcher = this.model.model.get('m')?.get('m')?.value;
+    if (!matcher) {
+      return false;
+    }
+    // Infer a domain pattern only from positive, required matcher conditions.
+    // Text inside a literal, an optional branch or an unrelated resource match
+    // must not change the role manager's domain isolation.
+    const required = (node: any, predicate: (node: any) => boolean): boolean => {
+      if (predicate(node)) {
+        return true;
+      }
+      return (
+        (node.type === 'LogicalExpression' || node.type === 'BinaryExpression') &&
+        node.operator === '&&' &&
+        (required(node.left, predicate) || required(node.right, predicate))
+      );
+    };
+    try {
+      addBinaryOp('in', 6, customIn);
+      const expression = parse(matcher);
+      return required(expression, (node) => {
+        if (node.type !== 'CallExpression' || node.callee.type !== 'Identifier' || node.callee.name !== 'keyMatch') {
+          return false;
+        }
+        const [requestDomain, policyDomain] = node.arguments;
+        if (
+          node.arguments.length !== 2 ||
+          requestDomain?.type !== 'Identifier' ||
+          policyDomain?.type !== 'Identifier' ||
+          !requestTokens.includes(requestDomain.name) ||
+          !policyTokens.includes(policyDomain.name)
+        ) {
+          return false;
+        }
+        return required(expression, (role) => {
+          return (
+            role.type === 'CallExpression' &&
+            role.callee.type === 'Identifier' &&
+            role.callee.name === ptype &&
+            role.arguments.length === 3 &&
+            role.arguments[2].type === 'Identifier' &&
+            role.arguments[2].name === requestDomain.name
+          );
+        });
+      });
+    } catch {
+      // Unsupported expressions keep exact-domain matching. Explicitly
+      // registered domain matching functions remain available to callers.
+      return false;
     }
   }
 
@@ -244,6 +336,7 @@ export class CoreEnforcer {
     if (this.autoBuildRoleLinks) {
       await this.buildRoleLinksInternal();
     }
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -279,6 +372,7 @@ export class CoreEnforcer {
     if (this.autoBuildRoleLinks) {
       await this.buildRoleLinksInternal();
     }
+    this.bumpPolicyVersion();
     return true;
   }
 
@@ -322,6 +416,7 @@ export class CoreEnforcer {
    */
   public enableEnforce(enable: boolean): void {
     this.enabled = enable;
+    this.bumpPolicyVersion();
   }
 
   /**
@@ -352,6 +447,15 @@ export class CoreEnforcer {
   }
 
   /**
+   * enableAcceptJsonRequest determines whether to attempt parsing request args as JSON
+   *
+   * @param enable whether to attempt parsing request args as JSON
+   */
+  public enableAcceptJsonRequest(enable: boolean): void {
+    this.acceptJsonRequest = enable;
+  }
+
+  /**
    * enableAutoBuildRoleLinks controls whether to save a policy rule
    * automatically to the adapter when it is added or removed.
    *
@@ -369,7 +473,9 @@ export class CoreEnforcer {
   public async addNamedMatchingFunc(ptype: string, fn: MatchingFunc): Promise<void> {
     const rm = this.rmMap.get(ptype);
     if (rm) {
-      return await (<DefaultRoleManager>rm).addMatchingFunc(fn);
+      await (<DefaultRoleManager>rm).addMatchingFunc(fn);
+      this.bumpPolicyVersion();
+      return;
     }
 
     throw Error('Target ptype not found.');
@@ -383,7 +489,8 @@ export class CoreEnforcer {
   public async addNamedDomainMatchingFunc(ptype: string, fn: MatchingFunc): Promise<void> {
     const rm = this.rmMap.get(ptype);
     if (rm) {
-      return await (<DefaultRoleManager>rm).addDomainMatchingFunc(fn);
+      await (<DefaultRoleManager>rm).addDomainMatchingFunc(fn);
+      this.bumpPolicyVersion();
     }
   }
 
@@ -407,6 +514,7 @@ export class CoreEnforcer {
       this.rmMap.set(ptype, rm);
     }
     await this.model.buildIncrementalRoleLinks(rm, op, 'g', ptype, rules);
+    this.bumpPolicyVersion();
   }
 
   protected async buildRoleLinksInternal(): Promise<void> {
@@ -414,6 +522,7 @@ export class CoreEnforcer {
       await rm.clear();
       await this.model.buildRoleLinks(this.rmMap);
     }
+    this.bumpPolicyVersion();
   }
 
   private *privateEnforce(
@@ -462,14 +571,15 @@ export class CoreEnforcer {
     let expression: Matcher | undefined = undefined;
 
     const p = this.model.model.get('p')?.get(enforceContext.pType);
-    const policyLen = p?.policy?.length;
+    const policy = p?.policy ? [...p.policy] : [];
+    const policyLen = policy.length;
 
     const rTokens = this.model.model.get('r')?.get(enforceContext.rType)?.tokens;
     const rTokensLen = rTokens?.length;
 
     const effectStream = this.eft.newStream(effectExpr);
 
-    if (policyLen && policyLen !== 0) {
+    if (policyLen && policyLen !== 0 && expString.includes(`${enforceContext.pType}_`)) {
       for (let i = 0; i < policyLen; i++) {
         const parameters: { [key: string]: any } = {};
 
@@ -477,12 +587,23 @@ export class CoreEnforcer {
           throw new Error(`invalid request size: expected ${rTokensLen}, got ${rvals.length}, rvals: ${rvals}"`);
         }
 
-        rTokens.forEach((token, j) => {
-          parameters[token] = rvals[j];
-        });
+        if (this.acceptJsonRequest) {
+          // Attempt to parse each request parameter as JSON; continue with string if failed
+          rTokens.forEach((token, j) => {
+            try {
+              parameters[token] = JSON.parse(rvals[j]);
+            } catch {
+              parameters[token] = rvals[j];
+            }
+          });
+        } else {
+          rTokens.forEach((token, j) => {
+            parameters[token] = rvals[j];
+          });
+        }
 
         p?.tokens.forEach((token, j) => {
-          parameters[token] = p?.policy[i][j];
+          parameters[token] = policy[i][j];
         });
 
         if (HasEval) {
@@ -595,7 +716,7 @@ export class CoreEnforcer {
       if (explainIndex === -1) {
         return [res, []];
       }
-      return [res, p?.policy[explainIndex]];
+      return [res, policy[explainIndex] || []];
     }
 
     return res;

@@ -28,7 +28,7 @@
 
 import { Buffer } from 'buffer';
 
-const ipv4Regex = /^(\d{1,3}\.){3,3}\d{1,3}$/;
+const ipv4Regex = /^(25[0-5]|2[0-4]\d|1\d\d|\d?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|\d?\d)){3}$/;
 const ipv6Regex = /^(::)?(((\d{1,3}\.){3}(\d{1,3}){1})?([0-9a-f]){0,4}:{0,2}){1,8}(::)?$/i;
 
 export const ip = {
@@ -131,15 +131,14 @@ export const ip = {
   },
 
   isV6Format: function (ip: string): boolean {
-    return ipv6Regex.test(ip);
+    return ip.includes(':') && ipv6Regex.test(ip);
   },
 
   fromPrefixLen: function (prefixlen: number, family?: string): string {
-    if (prefixlen > 32) {
-      family = 'ipv6';
-    } else {
-      family = _normalizeFamily(typeof family === 'string' ? family : '');
+    if (typeof family !== 'string') {
+      family = prefixlen > 32 ? 'ipv6' : 'ipv4';
     }
+    family = _normalizeFamily(family);
 
     let len = 4;
     if (family === 'ipv6') {
@@ -198,7 +197,7 @@ export const ip = {
   },
 
   subnet: function (addr: string, mask: string): any {
-    const networkAddress = ip.toLong(ip.mask(addr, mask));
+    const networkBuffer = ip.toBuffer(ip.mask(addr, mask));
 
     // Calculate the mask's length.
     const maskBuffer = ip.toBuffer(mask);
@@ -218,7 +217,22 @@ export const ip = {
 
     return {
       contains: function (other: string) {
-        return networkAddress === ip.toLong(ip.mask(other, mask));
+        let otherBuffer: Buffer;
+        try {
+          // An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is the IPv4 address
+          // a.b.c.d, so compare it with an IPv4 subnet as IPv4.
+          if (networkBuffer.length === 4) {
+            other = ip.toIPv4IfMapped(other);
+          }
+          otherBuffer = ip.toBuffer(ip.mask(other, mask));
+        } catch {
+          return false;
+        }
+        if (networkBuffer.length !== otherBuffer.length) return false;
+        for (let i = 0; i < networkBuffer.length; i++) {
+          if (networkBuffer[i] !== otherBuffer[i]) return false;
+        }
+        return true;
       },
     };
   },
@@ -228,7 +242,15 @@ export const ip = {
     const addr = cidrParts[0];
     if (cidrParts.length !== 2) throw new Error('invalid CIDR subnet: ' + addr);
 
-    const mask = ip.fromPrefixLen(parseInt(cidrParts[1], 10));
+    if (!ip.isV4Format(addr) && !ip.isV6Format(addr)) {
+      throw new Error('invalid CIDR subnet: ' + cidrString);
+    }
+    const family = ip.isV6Format(addr) ? 'ipv6' : 'ipv4';
+    const maxPrefixLen = family === 'ipv6' ? 128 : 32;
+    if (!/^\d+$/.test(cidrParts[1]) || parseInt(cidrParts[1], 10) > maxPrefixLen) {
+      throw new Error('invalid CIDR subnet: ' + cidrString);
+    }
+    const mask = ip.fromPrefixLen(parseInt(cidrParts[1], 10), family);
 
     return ip.subnet(addr, mask);
   },
@@ -264,6 +286,17 @@ export const ip = {
     }
 
     return true;
+  },
+  toIPv4IfMapped: function (addr: string): string {
+    if (!ip.isV6Format(addr)) {
+      return addr;
+    }
+    const buff = ip.toBuffer(addr);
+    for (let i = 0; i < 10; i++) {
+      if (buff[i] !== 0) return addr;
+    }
+    if (buff[10] !== 0xff || buff[11] !== 0xff) return addr;
+    return ip.toString(buff, 12, 4);
   },
   toLong: function (ip: string): number {
     let ipl = 0;

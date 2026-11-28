@@ -1,16 +1,19 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import { FileSystem, mustGetDefaultFileSystem } from './persist';
 
@@ -114,16 +117,10 @@ export class Config implements ConfigInterface {
     const linesCount = lines.length;
     let section = '';
     let currentLine = '';
+    const seenSections = new Set<string>();
 
     lines.forEach((n, index) => {
-      let commentPos = n.indexOf(Config.DEFAULT_COMMENT);
-      if (commentPos > -1) {
-        n = n.slice(0, commentPos);
-      }
-      commentPos = n.indexOf(Config.DEFAULT_COMMENT_SEM);
-      if (commentPos > -1) {
-        n = n.slice(0, commentPos);
-      }
+      n = Config.removeComment(n);
 
       const line = n.trim();
       if (!line) {
@@ -138,6 +135,10 @@ export class Config implements ConfigInterface {
           currentLine = '';
         }
         section = line.substring(1, line.length - 1);
+        if (seenSections.has(section)) {
+          throw new Error(`Duplicated section: ${section} at line ${lineNumber}`);
+        }
+        seenSections.add(section);
       } else {
         let shouldWrite = false;
         if (line.endsWith(Config.DEFAULT_MULTI_LINE_SEPARATOR)) {
@@ -152,6 +153,27 @@ export class Config implements ConfigInterface {
         }
       }
     });
+  }
+
+  // removeComment cuts the line at the first comment marker. A marker inside a
+  // quoted string is part of the value, and a string that is not closed runs to
+  // the end of the line.
+  private static removeComment(line: string): string {
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (c === '"' || c === "'") {
+        i++;
+        while (i < line.length && line[i] !== c) {
+          if (line[i] === '\\') {
+            i++;
+          }
+          i++;
+        }
+      } else if (c === Config.DEFAULT_COMMENT || c === Config.DEFAULT_COMMENT_SEM) {
+        return line.slice(0, i);
+      }
+    }
+    return line;
   }
 
   private write(section: string, lineNum: number, line: string): void {

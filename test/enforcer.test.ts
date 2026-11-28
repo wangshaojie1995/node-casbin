@@ -1,16 +1,19 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import fs, { readFileSync } from 'fs';
 
@@ -289,6 +292,12 @@ test('TestClearPolicy', async () => {
   const e = await newEnforcer('examples/rbac_model.conf', 'examples/rbac_policy.csv');
 
   e.clearPolicy();
+
+  // The role links from the cleared "g" rules must not keep granting access.
+  await e.addPolicy('data2_admin', 'data2', 'read');
+  await testEnforce(e, 'alice', 'data2', 'read', false);
+  testEnforceSync(e, 'alice', 'data2', 'read', false);
+  expect(await e.hasRoleForUser('alice', 'data2_admin')).toBe(false);
 });
 
 test('TestEnableEnforce', async () => {
@@ -560,6 +569,10 @@ class TestSub {
     this.Name = name;
     this.Age = age;
   }
+
+  toJSONString(): string {
+    return JSON.stringify(this);
+  }
 }
 
 test('test ABAC Scaling', async () => {
@@ -597,12 +610,12 @@ test('test ABAC multiple eval()', async () => {
   );
 
   const e = await newEnforcer(m, policy);
-  await testEnforce(e, 56, (98 as unknown) as string, 'read', true);
-  await testEnforce(e, 23, (67 as unknown) as string, 'read', false);
-  await testEnforce(e, 78, (34 as unknown) as string, 'read', false);
+  await testEnforce(e, 56, 98 as unknown as string, 'read', true);
+  await testEnforce(e, 23, 67 as unknown as string, 'read', false);
+  await testEnforce(e, 78, 34 as unknown as string, 'read', false);
 });
 
-// https://github.com/casbin/node-casbin/issues/438
+// https://github.com/apache/casbin-node-casbin/issues/438
 test('test ABAC single eval() with r. in unexpected places', async () => {
   const m = newModel();
   m.addDef('r', 'r', 'sub, obj, act');
@@ -617,10 +630,30 @@ test('test ABAC single eval() with r. in unexpected places', async () => {
   );
 
   const e = await newEnforcer(m, policy);
-  await testEnforce(e, { id: 3 }, ({ owner: { id: 3 } } as unknown) as string, 'read', true);
-  await testEnforce(e, {}, ({ owner: {} } as unknown) as string, 'read', false);
-  await testEnforce(e, { id: 3 }, ({ owner: {} } as unknown) as string, 'read', false);
-  await testEnforce(e, { id: 3 }, ({ owner: { id: 2 } } as unknown) as string, 'read', false);
+  await testEnforce(e, { id: 3 }, { owner: { id: 3 } } as unknown as string, 'read', true);
+  await testEnforce(e, {}, { owner: {} } as unknown as string, 'read', false);
+  await testEnforce(e, { id: 3 }, { owner: {} } as unknown as string, 'read', false);
+  await testEnforce(e, { id: 3 }, { owner: { id: 2 } } as unknown as string, 'read', false);
+});
+
+test('test escapeAssertion with string literals (issue)', async () => {
+  // Test case from GitHub issue: escapeAssertion should not replace r./p. inside string literals
+  const MY_RESOURCE_NAME = 'r.my_resource';
+  const model = newModel();
+  model.addDef('r', 'r', 'act, obj');
+  model.addDef('p', 'p', 'act, obj, rule');
+  model.addDef('e', 'e', 'some(where (p.eft == allow))');
+  model.addDef('m', 'm', 'r.act == p.act && r.obj == p.obj && eval(p.rule)');
+
+  const enforcer = await newEnforcer(model);
+  enforcer.addPolicy('alice', MY_RESOURCE_NAME, `p.obj == "${MY_RESOURCE_NAME}"`);
+
+  // Should work because string literals are not escaped
+  await expect(enforcer.enforce('alice', MY_RESOURCE_NAME)).resolves.toBe(true);
+
+  // Test with single quotes as well
+  enforcer.addPolicy('bob', 'p.resource', `p.obj == 'p.resource'`);
+  await expect(enforcer.enforce('bob', 'p.resource')).resolves.toBe(true);
 });
 
 test('TestEnforceSync', async () => {
@@ -650,8 +683,8 @@ test('TestEnforceEx', async () => {
 
   await e.addPermissionForUser('alice', 'data1', 'invalid');
 
-  testEnforceEx(e, 'alice', 'data1', 'read', [false, []]);
-  testEnforceEx(e, 'alice', 'data1', 'invalid', [true, ['alice', 'data1', 'invalid']]);
+  await testEnforceEx(e, 'alice', 'data1', 'read', [false, []]);
+  await testEnforceEx(e, 'alice', 'data1', 'invalid', [true, ['alice', 'data1', 'invalid']]);
 });
 
 test('TestSyncEnforceEx', async () => {
@@ -694,45 +727,90 @@ test('TestKeyGet2', async () => {
 
 test('TestEnforceExWithRBACDenyModel', async () => {
   const e = await newEnforcer('examples/rbac_with_deny_model.conf', 'examples/rbac_with_deny_policy.csv');
-  testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
-  testEnforceEx(e, 'bob', 'data2', 'write', [true, ['bob', 'data2', 'write', 'allow']]);
-  testEnforceEx(e, 'alice', 'data2', 'write', [false, ['alice', 'data2', 'write', 'deny']]);
-  testEnforceEx(e, 'data2_admin', 'data2', 'read', [true, ['data2_admin', 'data2', 'read', 'allow']]);
-  testEnforceEx(e, 'data2_admin', 'data2', 'write', [true, ['data2_admin', 'data2', 'write', 'allow']]);
-  testEnforceEx(e, 'data2_admin', 'data1', 'read', [false, []]);
-  testEnforceEx(e, 'data2_admin', 'data1', 'write', [false, []]);
+  await testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
+  await testEnforceEx(e, 'bob', 'data2', 'write', [true, ['bob', 'data2', 'write', 'allow']]);
+  await testEnforceEx(e, 'alice', 'data2', 'write', [false, ['alice', 'data2', 'write', 'deny']]);
+  await testEnforceEx(e, 'data2_admin', 'data2', 'read', [true, ['data2_admin', 'data2', 'read', 'allow']]);
+  await testEnforceEx(e, 'data2_admin', 'data2', 'write', [true, ['data2_admin', 'data2', 'write', 'allow']]);
+  await testEnforceEx(e, 'data2_admin', 'data1', 'read', [false, []]);
+  await testEnforceEx(e, 'data2_admin', 'data1', 'write', [false, []]);
 });
 
 test('TestEnforceExWithGlobModel', async () => {
   const e = await newEnforcer('examples/glob_model.conf', 'examples/glob_policy.csv');
-  testEnforceEx(e, 'u1', '/foo/1', 'read', [true, ['u1', '/foo/*', 'read']]);
-  testEnforceEx(e, 'u2', '/foo1', 'read', [true, ['u2', '/foo*', 'read']]);
-  testEnforceEx(e, 'u3', '/foo/2', 'read', [false, []]);
+  await testEnforceEx(e, 'u1', '/foo/1', 'read', [true, ['u1', '/foo/*', 'read']]);
+  await testEnforceEx(e, 'u2', '/foo1', 'read', [true, ['u2', '/foo*', 'read']]);
+  await testEnforceEx(e, 'u3', '/foo/2', 'read', [false, []]);
 });
 
 test('TestEnforceExWithKeyMatchModel', async () => {
   const e = await newEnforcer('examples/keymatch_model.conf', 'examples/keymatch_policy.csv');
-  testEnforceEx(e, 'alice', '/alice_data/1', 'GET', [true, ['alice', '/alice_data/*', 'GET']]);
-  testEnforceEx(e, 'bob', '/alice_data/1', 'POST', [false, []]);
+  await testEnforceEx(e, 'alice', '/alice_data/1', 'GET', [true, ['alice', '/alice_data/*', 'GET']]);
+  await testEnforceEx(e, 'bob', '/alice_data/1', 'POST', [false, []]);
 });
 
 test('TestEnforceExWithPriorityModel', async () => {
   const e = await newEnforcer('examples/priority_model.conf', 'examples/priority_policy.csv');
-  testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
-  testEnforceEx(e, 'bob', 'data2', 'read', [true, ['data2_allow_group', 'data2', 'read', 'allow']]);
-  testEnforceEx(e, 'alice', 'data2', 'read', [false, []]);
+  await testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
+  await testEnforceEx(e, 'bob', 'data2', 'read', [true, ['data2_allow_group', 'data2', 'read', 'allow']]);
+  await testEnforceEx(e, 'alice', 'data2', 'read', [false, []]);
 });
 
 test('TestSubjectPriority', async () => {
   const e = await newEnforcer('examples/subject_priority_model.conf', 'examples/subject_priority_policy.csv');
-  testEnforceEx(e, 'jane', 'data1', 'read', [true, ['jane', 'data1', 'read', 'allow']]);
-  testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
+  await testEnforceEx(e, 'jane', 'data1', 'read', [true, ['jane', 'data1', 'read', 'allow']]);
+  await testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
+});
+
+test('TestSubjectPriority with CSV converted to addPolicy/addGroupingPolicy', async () => {
+  const e = await newEnforcer('examples/subject_priority_model.conf');
+
+  await e.addPolicy('root', 'data1', 'read', 'deny');
+  await e.addPolicy('admin', 'data1', 'read', 'deny');
+  await e.addPolicy('editor', 'data1', 'read', 'deny');
+  await e.addPolicy('subscriber', 'data1', 'read', 'deny');
+  await e.addPolicy('jane', 'data1', 'read', 'allow');
+  await e.addPolicy('alice', 'data1', 'read', 'allow');
+
+  await e.addGroupingPolicy('admin', 'root');
+  await e.addGroupingPolicy('editor', 'admin');
+  await e.addGroupingPolicy('subscriber', 'admin');
+  await e.addGroupingPolicy('jane', 'editor');
+  await e.addGroupingPolicy('alice', 'subscriber');
+
+  await testEnforceEx(e, 'jane', 'data1', 'read', [true, ['jane', 'data1', 'read', 'allow']]);
+  await testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
+});
+
+test('TestSubjectPriority simpler with CSV', async () => {
+  const e = await newEnforcer('examples/subject_priority_model.conf', 'examples/subject_priority_policy_simple.csv');
+
+  await testEnforceEx(e, 'user', 'data1', 'read', [true, ['user', 'data1', 'read', 'allow']]);
+});
+
+test('TestSubjectPriority simpler with addPolicy', async () => {
+  const e = await newEnforcer('examples/subject_priority_model.conf');
+
+  await e.addPolicy('group', 'data1', 'read', 'deny');
+  await e.addPolicy('user', 'data1', 'read', 'allow');
+  await e.addGroupingPolicy('user', 'group');
+
+  await testEnforceEx(e, 'user', 'data1', 'read', [true, ['user', 'data1', 'read', 'allow']]);
+});
+
+test('TestSubjectPriority is kept after removing a grouping policy', async () => {
+  const e = await newEnforcer('examples/subject_priority_model.conf', 'examples/subject_priority_policy.csv');
+
+  // jane loses her role, so only the "jane" rule itself is left to match her.
+  await e.removeGroupingPolicy('jane', 'editor');
+  await testEnforceEx(e, 'jane', 'data1', 'read', [true, ['jane', 'data1', 'read', 'allow']]);
+  await testEnforceEx(e, 'alice', 'data1', 'read', [true, ['alice', 'data1', 'read', 'allow']]);
 });
 
 test('TestSubjectPriorityWithDomain', async () => {
   const e = await newEnforcer('examples/subject_priority_model_with_domain.conf', 'examples/subject_priority_policy_with_domain.csv');
-  testEnforceEx(e, 'alice', 'data1', 'write', [true, ['alice', 'data1', 'domain1', 'write', 'allow']], 'domain1');
-  testEnforceEx(e, 'bob', 'data2', 'write', [true, ['bob', 'data2', 'domain2', 'write', 'allow']], 'domain2');
+  await testEnforceEx(e, 'alice', 'data1', 'write', [true, ['alice', 'data1', 'domain1', 'write', 'allow']], 'domain1');
+  await testEnforceEx(e, 'bob', 'data2', 'write', [true, ['bob', 'data2', 'domain2', 'write', 'allow']], 'domain2');
 });
 
 test('TestEnforcerWithScopeFileSystem', async () => {
@@ -836,4 +914,154 @@ test('TestEnforceWithMatcher', async () => {
   expect(await e.enforceWithMatcher(m2, 'bob', 'data1', 'read')).toBe(true);
   expect(await e.enforceWithMatcher(m2, 'data2_admin', 'data1', 'read')).toBe(true);
   expect(await e.enforceWithMatcher(m2, 'data2_admin', 'data1', 'write')).toBe(true);
+});
+
+test('TestEnforceWithEnableAcceptJsonRequest', async () => {
+  const e = await newEnforcer('examples/abac_rule_model.conf', 'examples/abac_rule_policy.csv');
+  e.enableAcceptJsonRequest(true);
+
+  const sub1 = new TestSub('alice', 16).toJSONString();
+  const sub2 = new TestSub('alice', 20).toJSONString();
+  const sub3 = new TestSub('alice', 65).toJSONString();
+
+  await testEnforce(e, sub1, '/data1', 'read', false);
+  await testEnforce(e, sub1, '/data2', 'read', false);
+  await testEnforce(e, sub1, '/data1', 'write', false);
+  await testEnforce(e, sub1, '/data2', 'write', true);
+  await testEnforce(e, sub2, '/data1', 'read', true);
+  await testEnforce(e, sub2, '/data2', 'read', false);
+  await testEnforce(e, sub2, '/data1', 'write', false);
+  await testEnforce(e, sub2, '/data2', 'write', true);
+  await testEnforce(e, sub3, '/data1', 'read', true);
+  await testEnforce(e, sub3, '/data2', 'read', false);
+  await testEnforce(e, sub3, '/data1', 'write', false);
+  await testEnforce(e, sub3, '/data2', 'write', false);
+
+  e.enableAcceptJsonRequest(false);
+  await testEnforce(e, sub1, '/data2', 'write', false);
+  await testEnforce(e, sub2, '/data1', 'read', false);
+  await testEnforce(e, sub2, '/data2', 'write', false);
+  await testEnforce(e, sub3, '/data1', 'read', false);
+});
+
+test('test enforce while policies are removed during evaluation', async () => {
+  const m = newModel();
+  m.addDef('r', 'r', 'sub, obj, act');
+  m.addDef('p', 'p', 'sub, obj, act');
+  m.addDef('e', 'e', 'some(where (p.eft == allow))');
+  m.addDef('m', 'm', 'removeOthers(p.sub) && r.sub == p.sub && r.obj == p.obj && r.act == p.act');
+
+  const e = await newEnforcer(m);
+  await e.addPolicies([
+    ['alice', 'data1', 'read'],
+    ['bob', 'data2', 'write'],
+    ['carol', 'data3', 'read'],
+  ]);
+
+  await e.addFunction('removeOthers', () => {
+    e.getModel().removePolicy('p', 'p', ['bob', 'data2', 'write']);
+    e.getModel().removePolicy('p', 'p', ['carol', 'data3', 'read']);
+    return true;
+  });
+
+  await testEnforce(e, 'carol', 'data3', 'read', true);
+  await e.addPolicies([
+    ['bob', 'data2', 'write'],
+    ['carol', 'data3', 'read'],
+  ]);
+  testEnforceSync(e, 'carol', 'data3', 'read', true);
+  await e.addPolicies([
+    ['bob', 'data2', 'write'],
+    ['carol', 'data3', 'read'],
+  ]);
+  await expect(e.enforceEx('carol', 'data3', 'read')).resolves.toEqual([true, ['carol', 'data3', 'read']]);
+});
+
+test('test # inside quoted strings of a matcher', async () => {
+  const m = newModel();
+  m.addDef('r', 'r', 'sub, obj, act');
+  m.addDef('p', 'p', 'sub, obj, act');
+  m.addDef('e', 'e', 'some(where (p.eft == allow))');
+  m.addDef('m', 'm', 'r.sub == p.sub && r.obj == p.obj && r.act == p.act');
+  const e = await newEnforcer(m);
+  await e.addPolicy('alice', '/a#b', 'read');
+
+  await expect(e.enforceWithMatcher('r.sub == p.sub && r.obj == "/a#b" && r.act == p.act', 'bob', '/a#b', 'read')).resolves.toBe(false);
+  await expect(e.enforceWithMatcher('r.sub == p.sub && r.obj == "/a#b" && r.act == p.act', 'alice', '/a#c', 'read')).resolves.toBe(false);
+  await expect(e.enforceWithMatcher('r.sub == p.sub && r.obj == "/a#b" && r.act == p.act', 'alice', '/a#b', 'read')).resolves.toBe(true);
+
+  const e2 = await newEnforcer(
+    newModel(`[request_definition]
+r = sub, obj, act
+[policy_definition]
+p = sub, obj, act
+[policy_effect]
+e = some(where (p.eft == allow))
+[matchers]
+m = r.sub == p.sub && r.obj == "/a#b" && r.act == 'x;y'
+`)
+  );
+  await e2.addPolicy('alice', '/a#b', 'read');
+  await testEnforce(e2, 'alice', '/a#b', 'x;y', true);
+  await testEnforce(e2, 'alice', '/a#c', 'x;y', false);
+  await testEnforce(e2, 'alice', '/a#b', 'read', false);
+});
+
+test('test keyMatch4 role pattern with a capture group', async () => {
+  const e = await newEnforcer('examples/rbac_with_pattern_model.conf');
+  await e.addNamedMatchingFunc('g2', Util.keyMatch4Func);
+  await e.addPolicy('alice', 'book_group', 'GET');
+  await e.addNamedGroupingPolicy('g2', '/(book|pen)/{id}/copy/{id}', 'book_group');
+
+  await testEnforce(e, 'alice', '/book/1/copy/1', 'GET', true);
+  await testEnforce(e, 'alice', '/pen/1/copy/1', 'GET', true);
+  await testEnforce(e, 'alice', '/book/1/copy/2', 'GET', false);
+  await testEnforce(e, 'alice', '/cup/1/copy/1', 'GET', false);
+});
+
+test('test subjectPriority effect selected by EnforceContext', async () => {
+  const e = await newEnforcer(
+    newModel(`[request_definition]
+r = sub, obj, act
+r2 = sub, obj, act
+[policy_definition]
+p = sub, obj, act, eft
+p2 = sub, obj, act, eft
+[role_definition]
+g = _, _
+[policy_effect]
+e = priority(p.eft) || deny
+e2 = subjectPriority(p.eft) || deny
+[matchers]
+m = g(r.sub, p.sub) && r.obj == p.obj && r.act == p.act
+m2 = g(r2.sub, p2.sub) && r2.obj == p2.obj && r2.act == p2.act
+`)
+  );
+  await e.addGroupingPolicy('admin', 'root');
+  await e.addGroupingPolicy('alice', 'admin');
+  await e.addPolicy('root', 'data1', 'read', 'allow');
+  await e.addPolicy('alice', 'data1', 'read', 'deny');
+  await e.addNamedPolicy('p2', 'root', 'data1', 'read', 'deny');
+  await e.addNamedPolicy('p2', 'alice', 'data1', 'read', 'allow');
+
+  // "p" keeps its order for the priority effect, "p2" is sorted for subjectPriority.
+  await testEnforce(e, 'alice', 'data1', 'read', true);
+  await expect(e.enforce(newEnforceContext('2'), 'alice', 'data1', 'read')).resolves.toBe(true);
+  await expect(e.enforce(newEnforceContext('2'), 'admin', 'data1', 'read')).resolves.toBe(false);
+});
+
+test('test invalid pattern in policy', async () => {
+  const e = await newEnforcer('examples/keymatch_model.conf');
+  await e.addPolicy('alice', '/alice_data/*', '(GET');
+  await expect(e.enforce('alice', '/alice_data/resource1', 'GET')).rejects.toThrow();
+
+  const e2 = await newEnforcer('examples/rbac_with_pattern_model.conf', 'examples/rbac_with_pattern_policy.csv');
+  await e2.addNamedMatchingFunc('g2', Util.keyMatch2Func);
+  await e2.addNamedGroupingPolicy('g2', '/book/(1', 'book_group');
+
+  // An invalid pattern in a role rule matches nothing but itself.
+  await testEnforce(e2, 'alice', '/book/1', 'GET', true);
+  await testEnforce(e2, 'alice', '/book/(1', 'GET', true);
+  testEnforceSync(e2, 'alice', '/book/1', 'GET', true);
+  expect(await e2.getNamedImplicitRolesForUser('g2', '/book/(1')).toContain('book_group');
 });

@@ -1,16 +1,19 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import { ManagementEnforcer } from './managementEnforcer';
 import { Model, newModelFromFile } from './model';
@@ -165,6 +168,12 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deleteRoleForUser(user: string, role: string, domain?: string): Promise<boolean> {
+    if (!user) {
+      throw new Error('user must not be empty');
+    }
+    if (!role) {
+      throw new Error('role must not be empty');
+    }
     if (domain === undefined) {
       return this.removeGroupingPolicy(user, role);
     } else {
@@ -181,6 +190,9 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deleteRolesForUser(user: string, domain?: string): Promise<boolean> {
+    if (!user) {
+      throw new Error('user must not be empty');
+    }
     if (domain === undefined) {
       const subIndex = this.getFieldIndex('p', FieldIndex.Subject);
       return this.removeFilteredGroupingPolicy(subIndex, user);
@@ -197,6 +209,9 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deleteUser(user: string): Promise<boolean> {
+    if (!user) {
+      throw new Error('user must not be empty');
+    }
     const subIndex = this.getFieldIndex('p', FieldIndex.Subject);
     const res1 = await this.removeFilteredGroupingPolicy(subIndex, user);
     const res2 = await this.removeFilteredPolicy(subIndex, user);
@@ -211,6 +226,9 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deleteRole(role: string): Promise<boolean> {
+    if (!role) {
+      throw new Error('role must not be empty');
+    }
     const subIndex = this.getFieldIndex('p', FieldIndex.Subject);
     const res1 = await this.removeFilteredGroupingPolicy(subIndex, role);
     const res2 = await this.removeFilteredPolicy(subIndex, role);
@@ -225,6 +243,9 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deletePermission(...permission: string[]): Promise<boolean> {
+    if (permission.length === 0) {
+      throw new Error('permission must not be empty');
+    }
     return this.removeFilteredPolicy(1, ...permission);
   }
 
@@ -250,6 +271,9 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deletePermissionForUser(user: string, ...permission: string[]): Promise<boolean> {
+    if (!user) {
+      throw new Error('user must not be empty');
+    }
     permission.unshift(user);
     return this.removePolicy(...permission);
   }
@@ -262,6 +286,9 @@ export class Enforcer extends ManagementEnforcer {
    * @return succeeds or not.
    */
   public async deletePermissionsForUser(user: string): Promise<boolean> {
+    if (!user) {
+      throw new Error('user must not be empty');
+    }
     const subIndex = this.getFieldIndex('p', FieldIndex.Subject);
     return this.removeFilteredPolicy(subIndex, user);
   }
@@ -270,11 +297,43 @@ export class Enforcer extends ManagementEnforcer {
    * getPermissionsForUser gets permissions for a user or role.
    *
    * @param user the user.
+   * @param domain the domain, optional. When given, only the permissions of that domain are returned.
    * @return the permissions, a permission is usually like (obj, act). It is actually the rule without the subject.
    */
-  public async getPermissionsForUser(user: string): Promise<string[][]> {
-    const subIndex = this.getFieldIndex('p', FieldIndex.Subject);
-    return this.getFilteredPolicy(subIndex, user);
+  public async getPermissionsForUser(user: string, ...domain: string[]): Promise<string[][]> {
+    return this.getNamedPermissionsForUser('p', user, ...domain);
+  }
+
+  /**
+   * getNamedPermissionsForUser gets permissions for a user or role by the named policy.
+   *
+   * @param ptype the policy type, can be "p", "p2", "p3", ..
+   * @param user the user.
+   * @param domain the domain, optional. When given, only the permissions of that domain are returned.
+   * @return the permissions, a permission is usually like (obj, act). It is actually the rule without the subject.
+   */
+  public async getNamedPermissionsForUser(ptype: string, user: string, ...domain: string[]): Promise<string[][]> {
+    const subIndex = this.getFieldIndex(ptype, FieldIndex.Subject);
+    if (subIndex === -1) {
+      return [];
+    }
+    if (domain.length === 0) {
+      return this.getFilteredNamedPolicy(ptype, subIndex, user);
+    }
+
+    // The domain is not necessarily the token right after the subject, so it has to be
+    // looked up in the model instead of being assumed to sit at a fixed index.
+    const domIndex = this.getFieldIndex(ptype, FieldIndex.Domain);
+    if (domIndex === -1) {
+      return this.getFilteredNamedPolicy(ptype, subIndex, user);
+    }
+
+    const start = Math.min(subIndex, domIndex);
+    // "" means not to match that field.
+    const fieldValues = new Array<string>(Math.abs(subIndex - domIndex) + 1).fill('');
+    fieldValues[subIndex - start] = user;
+    fieldValues[domIndex - start] = domain[0];
+    return this.getFilteredNamedPolicy(ptype, start, ...fieldValues);
   }
 
   /**
@@ -300,22 +359,55 @@ export class Enforcer extends ManagementEnforcer {
    * But getImplicitRolesForUser("alice") will get: ["role:admin", "role:user"].
    */
   public async getImplicitRolesForUser(name: string, ...domain: string[]): Promise<string[]> {
-    const res = new Set<string>();
+    const res: string[] = [];
+
+    // Each role definition is a hierarchy of its own, so every role manager is walked
+    // separately and the results are concatenated. Following a "g" link and then a "g2"
+    // link off the role it led to would mix two unrelated hierarchies.
+    for (const ptype of this.rmMap.keys()) {
+      res.push(...(await this.getNamedImplicitRolesForUser(ptype, name, ...domain)));
+    }
+
+    return res;
+  }
+
+  /**
+   * getNamedImplicitRolesForUser gets implicit roles that a user has, using only the
+   * given role definition. Compared to getImplicitRolesForUser(), which walks every
+   * role manager, this one is restricted to "g", "g2", ...
+   *
+   * @param ptype the role definition type, can be "g", "g2", "g3", ..
+   * @param name the user.
+   * @param domain the domain, optional.
+   */
+  public async getNamedImplicitRolesForUser(ptype: string, name: string, ...domain: string[]): Promise<string[]> {
+    const rm = this.rmMap.get(ptype);
+    if (!rm) {
+      throw new Error(`role manager ${ptype} is not initialized`);
+    }
+
+    if (rm.getImplicitRoles) {
+      return rm.getImplicitRoles(name, ...domain);
+    }
+
+    // Fallback for role managers that only expose one hop. It cannot honour a hierarchy
+    // level limit, since that limit belongs to the role manager.
+    const res: string[] = [];
+    const visited = new Set<string>([name]);
     const q = [name];
     let n: string | undefined;
     while ((n = q.shift()) !== undefined) {
-      for (const rm of this.rmMap.values()) {
-        const role = await rm.getRoles(n, ...domain);
-        role.forEach((r) => {
-          if (!res.has(r)) {
-            res.add(r);
-            q.push(r);
-          }
-        });
-      }
+      const roles = await rm.getRoles(n, ...domain);
+      roles.forEach((r) => {
+        if (!visited.has(r)) {
+          visited.add(r);
+          res.push(r);
+          q.push(r);
+        }
+      });
     }
 
-    return Array.from(res);
+    return res;
   }
 
   /**
@@ -330,22 +422,78 @@ export class Enforcer extends ManagementEnforcer {
    * But getImplicitPermissionsForUser("alice") will get: [["admin", "data1", "read"], ["alice", "data2", "read"]].
    */
   public async getImplicitPermissionsForUser(user: string, ...domain: string[]): Promise<string[][]> {
-    const roles = await this.getImplicitRolesForUser(user, ...domain);
-    roles.unshift(user);
-    const res: string[][] = [];
-    const withDomain = domain && domain.length !== 0;
+    return this.getNamedImplicitPermissionsForUser('p', 'g', user, ...domain);
+  }
 
-    for (const n of roles) {
-      if (withDomain) {
-        const p = await this.getFilteredPolicy(0, n, ...domain);
-        res.push(...p);
-      } else {
-        const p = await this.getPermissionsForUser(n);
-        res.push(...p);
+  /**
+   * getNamedImplicitPermissionsForUser gets implicit permissions for a user or role
+   * by the named policy and the named role definition.
+   *
+   * When a domain is given, a policy rule is kept if its domain field matches that
+   * domain according to the role manager, so a rule written for a wildcard domain
+   * (e.g. "p, admin, data, read, *") is reported for every concrete domain once a
+   * domain matching function has been registered with addNamedDomainMatchingFunc().
+   * The returned rule then carries the requested domain instead of the pattern.
+   *
+   * @param ptype the policy type, can be "p", "p2", "p3", ..
+   * @param gtype the role definition type, can be "g", "g2", "g3", ..
+   * @param user the user.
+   * @param domain the domain, optional.
+   */
+  public async getNamedImplicitPermissionsForUser(ptype: string, gtype: string, user: string, ...domain: string[]): Promise<string[][]> {
+    if (domain.length > 1) {
+      throw new Error('error: domain should be 1 parameter');
+    }
+
+    const rm = this.rmMap.get(gtype);
+    if (!rm) {
+      throw new Error(`role manager ${gtype} is not initialized`);
+    }
+
+    const roles = await this.getNamedImplicitRolesForUser(gtype, user, ...domain);
+    const policyRoles = new Set<string>(roles);
+    policyRoles.add(user);
+
+    // The subject and the domain are not necessarily the first two tokens, so both
+    // have to be looked up in the model instead of being assumed to sit at a fixed index.
+    const subIndex = this.getFieldIndex(ptype, FieldIndex.Subject);
+    if (subIndex === -1) {
+      throw new Error(`${FieldIndex.Subject} index is not set, please use enforcer.setFieldIndex() to set index`);
+    }
+
+    const permission: string[][] = [];
+    const policy = await this.getNamedPolicy(ptype);
+
+    if (domain.length === 0) {
+      for (const rule of policy) {
+        if (policyRoles.has(rule[subIndex])) {
+          permission.push([...rule]);
+        }
+      }
+      return permission;
+    }
+
+    const domIndex = this.getFieldIndex(ptype, FieldIndex.Domain);
+    if (domIndex === -1) {
+      throw new Error(`${FieldIndex.Domain} index is not set, please use enforcer.setFieldIndex() to set index`);
+    }
+
+    const d = domain[0];
+    for (const rule of policy) {
+      // match() falls back to an exact comparison unless a domain matching function
+      // has been registered, so a "*" rule only spreads across domains on request.
+      const matched = rm.match ? rm.match(d, rule[domIndex]) : d === rule[domIndex];
+      if (!matched) {
+        continue;
+      }
+      if (policyRoles.has(rule[subIndex])) {
+        const newRule = [...rule];
+        newRule[domIndex] = d;
+        permission.push(newRule);
       }
     }
 
-    return res;
+    return permission;
   }
 
   /**
@@ -464,9 +612,56 @@ export class Enforcer extends ManagementEnforcer {
 
     return res.filter((n) => !inherits.some((m) => n === m));
   }
+
+  /**
+   * getDomainsForUser gets all domains that a user has.
+   */
+  public async getDomainsForUser(user: string): Promise<string[]> {
+    const domains: string[] = [];
+    for (const rm of this.rmMap.values()) {
+      const domain = await rm.getDomains(user);
+      domains.push(...domain);
+    }
+    return domains;
+  }
+
+  /**
+   * getAllDomains gets all domains.
+   */
+  public async getAllDomains(): Promise<string[]> {
+    const domains: string[] = [];
+    for (const rm of this.rmMap.values()) {
+      const domain = await rm.getAllDomains();
+      domains.push(...domain);
+    }
+    return arrayRemoveDuplicates(domains);
+  }
 }
 
-export async function newEnforcerWithClass<T extends Enforcer>(enforcer: new () => T, ...params: any[]): Promise<T> {
+/**
+ * NewEnforcerParams is the list of argument combinations accepted by the enforcer factories
+ * (newEnforcer, newEnforcerWithClass, newCachedEnforcer and newSyncedEnforcer).
+ *
+ * The model always comes first, either as a path to a `.conf` file or as an already built Model.
+ * It can be followed by a policy source: a path to a `.csv` file (model file only) or an Adapter.
+ * A trailing boolean enables the logger, and additionally acts as the `lazyLoad` flag when a model
+ * file path is combined with an adapter.
+ */
+export type NewEnforcerParams =
+  | []
+  | [enableLog: boolean]
+  | [modelPath: string]
+  | [modelPath: string, enableLog: boolean]
+  | [modelPath: string, policyPath: string]
+  | [modelPath: string, policyPath: string, enableLog: boolean]
+  | [modelPath: string, adapter: Adapter]
+  | [modelPath: string, adapter: Adapter, lazyLoadAndEnableLog: boolean]
+  | [model: Model]
+  | [model: Model, enableLog: boolean]
+  | [model: Model, adapter: Adapter]
+  | [model: Model, adapter: Adapter, enableLog: boolean];
+
+export async function newEnforcerWithClass<T extends Enforcer>(enforcer: new () => T, ...params: NewEnforcerParams): Promise<T> {
   // inject the FS
   if (!getDefaultFileSystem()) {
     try {
@@ -487,36 +682,39 @@ export async function newEnforcerWithClass<T extends Enforcer>(enforcer: new () 
 
   const e = new enforcer();
 
+  // NewEnforcerParams already constrains the shape, index it loosely while dispatching
+  const args: any[] = params;
+
   let parsedParamLen = 0;
-  if (params.length >= 1) {
-    const enableLog = params[params.length - 1];
+  if (args.length >= 1) {
+    const enableLog = args[args.length - 1];
     if (typeof enableLog === 'boolean') {
       getLogger().enableLog(enableLog);
       parsedParamLen++;
     }
   }
 
-  if (params.length - parsedParamLen === 2) {
-    if (typeof params[0] === 'string') {
-      if (typeof params[1] === 'string') {
-        await e.initWithFile(params[0].toString(), params[1].toString());
+  if (args.length - parsedParamLen === 2) {
+    if (typeof args[0] === 'string') {
+      if (typeof args[1] === 'string') {
+        await e.initWithFile(args[0].toString(), args[1].toString());
       } else {
-        await e.initWithAdapter(params[0].toString(), params[1]);
+        await e.initWithAdapter(args[0].toString(), args[1], args[2] === true);
       }
     } else {
-      if (typeof params[1] === 'string') {
+      if (typeof args[1] === 'string') {
         throw new Error('Invalid parameters for enforcer.');
       } else {
-        await e.initWithModelAndAdapter(params[0], params[1]);
+        await e.initWithModelAndAdapter(args[0], args[1]);
       }
     }
-  } else if (params.length - parsedParamLen === 1) {
-    if (typeof params[0] === 'string') {
-      await e.initWithFile(params[0], '');
+  } else if (args.length - parsedParamLen === 1) {
+    if (typeof args[0] === 'string') {
+      await e.initWithFile(args[0], '');
     } else {
-      await e.initWithModelAndAdapter(params[0]);
+      await e.initWithModelAndAdapter(args[0]);
     }
-  } else if (params.length === parsedParamLen) {
+  } else if (args.length === parsedParamLen) {
     await e.initWithFile('', '');
   } else {
     throw new Error('Invalid parameters for enforcer.');
@@ -541,6 +739,6 @@ export async function newEnforcerWithClass<T extends Enforcer>(enforcer: new () 
  *
  * @param params
  */
-export async function newEnforcer(...params: any[]): Promise<Enforcer> {
+export async function newEnforcer(...params: NewEnforcerParams): Promise<Enforcer> {
   return newEnforcerWithClass(Enforcer, ...params);
 }

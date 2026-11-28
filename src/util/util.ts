@@ -1,35 +1,82 @@
-// Copyright 2017 The casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the 'License');
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an 'AS IS' BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 // escapeAssertion escapes the dots in the assertion,
 // because the expression evaluation doesn't support such variable names.
 
 import { mustGetDefaultFileSystem } from '../persist';
 
-const escapeAssertionReg = new RegExp(/(^|[^A-Za-z0-9_])([rp])[0-9]*\./g);
+const escapeAssertionReg = new RegExp(/([()\s|&,=!><+\-*/]|^)((r|p)[0-9]*)\./g);
 
+// Quoted string literals are kept as they are.
 function escapeAssertion(s: string): string {
-  s = s.replace(escapeAssertionReg, (match, p1, p2) => {
-    return p1 + p2 + match.substring(p1.length + p2.length).replace('.', '_');
+  let res = '';
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const quote = s[i];
+    if (quote !== '"' && quote !== "'") {
+      continue;
+    }
+    const end = stringLiteralEnd(s, i);
+    res += escapeAssertionUnquoted(s.slice(start, i)) + s.slice(i, end);
+    start = end;
+    i = end - 1;
+  }
+  return res + escapeAssertionUnquoted(s.slice(start));
+}
+
+// stringLiteralEnd returns the index just past the string literal that opens at s[i],
+// or the length of s when the literal is not closed.
+function stringLiteralEnd(s: string, i: number): number {
+  const quote = s[i];
+  let end = i + 1;
+  while (end < s.length && s[end] !== quote) {
+    if (s[end] === '\\') {
+      end++;
+    }
+    end++;
+  }
+  return Math.min(end + 1, s.length);
+}
+
+function escapeAssertionUnquoted(s: string): string {
+  s = s.replace(escapeAssertionReg, (match) => {
+    // Replace only the last dot with underscore (preserve the prefix character)
+    const lastDotIdx = match.lastIndexOf('.');
+    if (lastDotIdx > 0) {
+      return match.substring(0, lastDotIdx) + '_';
+    }
+    return match;
   });
   return s;
 }
 
 // removeComments removes the comments starting with # in the text.
+// A # inside a quoted string literal is part of the literal.
 function removeComments(s: string): string {
-  const pos = s.indexOf('#');
-  return pos > -1 ? s.slice(0, pos).trim() : s;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '#') {
+      return s.slice(0, i).trim();
+    }
+    if (s[i] === '"' || s[i] === "'") {
+      i = stringLiteralEnd(s, i) - 1;
+    }
+  }
+  return s;
 }
 
 // arrayEquals determines whether two string arrays are identical.
@@ -51,7 +98,7 @@ function arrayEquals(a: string[] = [], b: string[] = []): boolean {
 // array2DEquals determines whether two 2-dimensional string arrays are identical.
 function array2DEquals(a: string[][] = [], b: string[][] = []): boolean {
   const aLen = a.length;
-  const bLen = a.length;
+  const bLen = b.length;
   if (aLen !== bLen) {
     return false;
   }
@@ -81,16 +128,16 @@ function paramsToString(...v: string[]): string {
 
 // setEquals determines whether two string sets are identical.
 function setEquals(a: string[], b: string[]): boolean {
-  return arrayEquals(a.sort(), b.sort());
+  return arrayEquals([...a].sort(), [...b].sort());
 }
 
 // readFile return a promise for readFile.
-function readFile(path: string, encoding?: string): any {
+function readFile(path: string, encoding?: string): Promise<string> {
   const fs = mustGetDefaultFileSystem();
-  return new Promise((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     try {
-      fs.readFileSync(path, encoding || 'utf8');
-      resolve();
+      const content = fs.readFileSync(path, encoding || 'utf8') as string;
+      resolve(content);
     } catch (e) {
       reject(e);
     }
@@ -98,9 +145,9 @@ function readFile(path: string, encoding?: string): any {
 }
 
 // writeFile return a promise for writeFile.
-function writeFile(path: string, file: string, encoding?: string): any {
+function writeFile(path: string, file: string, encoding?: string): Promise<void> {
   const fs = mustGetDefaultFileSystem();
-  return new Promise((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     try {
       fs.writeFileSync(path, file, encoding || 'utf-8');
       resolve();
@@ -179,9 +226,9 @@ function deepCopy(obj: Array<any> | any): any {
 
 function customIn(a: number | string, b: number | string): number {
   if ((b as any) instanceof Array) {
-    return (((b as any) as Array<any>).includes(a) as unknown) as number;
+    return (b as any as Array<any>).includes(a) as unknown as number;
   }
-  return ((a in (b as any)) as unknown) as number;
+  return (a in (b as any)) as unknown as number;
 }
 
 function bracketCompatible(exp: string): string {

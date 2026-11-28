@@ -1,19 +1,22 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 // noinspection JSMismatchedCollectionQueryUpdate
 
-import { DefaultRoleManager, Enforcer, newEnforcer, newModel } from '../src';
+import { DefaultRoleManager, Enforcer, newEnforcer, newModel, StringAdapter } from '../src';
 import { keyMatch2Func, keyMatch3Func, keyMatchFunc } from '../src/util';
 
 async function testEnforce(e: Enforcer, sub: string, obj: any, act: string, res: boolean): Promise<void> {
@@ -187,6 +190,18 @@ test('TestABACModel', async () => {
   await testEnforce(e, 'bob', data1, 'write', false);
   await testEnforce(e, 'bob', data2, 'read', true);
   await testEnforce(e, 'bob', data2, 'write', true);
+});
+
+test('TestABACNotUsingPolicy', async () => {
+  const e = await newEnforcer('examples/abac_not_using_policy_model.conf', 'examples/abac_rule_effect_policy.csv');
+
+  const data1 = new TestResource('data1', 'alice');
+  const data2 = new TestResource('data2', 'bob');
+
+  await testEnforce(e, 'alice', data1, 'read', true);
+  await testEnforce(e, 'alice', data1, 'write', true);
+  await testEnforce(e, 'alice', data2, 'read', false);
+  await testEnforce(e, 'alice', data2, 'write', false);
 });
 
 test('TestKeyMatchModel', async () => {
@@ -446,4 +461,21 @@ test('ABACModelWithInOperator', async () => {
   const rule2 = new TestRule2('alice', ['aa', 'bb']);
 
   await expect(e.enforce(rule1, rule2)).resolves.toBe(true);
+});
+
+test('InOperatorPrecedence', async () => {
+  const run = async (matcher: string, sub: string, obj: any): Promise<boolean> => {
+    const m = newModel();
+    m.addDef('r', 'r', 'sub, obj');
+    m.addDef('p', 'p', 'sub');
+    m.addDef('e', 'e', 'some(where (p.eft == allow))');
+    m.addDef('m', 'm', matcher);
+    return newEnforcer(m, new StringAdapter('p, admin')).then((e) => e.enforce(sub, obj));
+  };
+
+  await expect(run('r.sub == p.sub && r.obj.IsPublic in [false]', 'guest', { IsPublic: false })).resolves.toBe(false);
+  await expect(run('r.sub == p.sub && r.obj.IsPublic in [false]', 'admin', { IsPublic: false })).resolves.toBe(true);
+  await expect(run('r.sub == p.sub || r.obj.Name in ["a"]', 'admin', { Name: 'b' })).resolves.toBe(true);
+  await expect(run('r.sub == p.sub || r.obj.Name in ["a"]', 'guest', { Name: 'a' })).resolves.toBe(true);
+  await expect(run('r.sub == p.sub || r.obj.Name in ["a"]', 'guest', { Name: 'b' })).resolves.toBe(false);
 });

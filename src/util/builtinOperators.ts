@@ -1,16 +1,19 @@
-// Copyright 2017 The casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the 'License');
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an 'AS IS' BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import * as rbac from '../rbac';
 import { ip } from './ip';
@@ -82,7 +85,11 @@ function keyMatch2(key1: string, key2: string): boolean {
     if (!key2.includes('/:')) {
       break;
     }
-    key2 = key2.replace(regexp, '$1[^/]+$2');
+    const replaced = key2.replace(regexp, '$1[^/]+$2');
+    if (replaced === key2) {
+      break;
+    }
+    key2 = replaced;
   }
 
   if (key2 === '*') {
@@ -100,25 +107,42 @@ function keyMatch2Func(...args: any[]): boolean {
   return keyMatch2(name1, name2);
 }
 
+// tokenGroup returns the named capture group that stands in for the i-th pattern
+// variable. Values are looked up by group name rather than by position, because the
+// pattern can carry capture groups of its own, e.g. "/(a|b)/{id}".
+function tokenGroup(i: number, expr: string): string {
+  return `(?<casbinToken${i}>${expr})`;
+}
+
+// tokenValue returns the value captured for the i-th pattern variable.
+function tokenValue(values: RegExpExecArray, i: number): string {
+  return (values as RegExpExecArray & { groups: { [key: string]: string } }).groups[`casbinToken${i}`];
+}
+
 // KeyGet2 returns value matched pattern
 // For example, "/resource1" matches "/:resource"
 // if the pathVar == "resource", then "resource1" will be returned
 function keyGet2(key1: string, key2: string, pathVar: string): string {
-  if (keyMatch2(key1, key2)) {
-    const re = new RegExp('[^/]+', 'g');
-    const keys = key2.match(re);
-    const values = key1.match(re);
-    if (!keys || !values) {
-      return '';
-    }
-    const index = keys.indexOf(`:${pathVar}`);
-    if (index === -1) {
-      return '';
-    }
-    return values[index];
-  } else {
+  key2 = key2.replace(/\/\*/g, '/.*');
+  if (key2 === '*') {
+    key2 = '.*';
+  }
+
+  const keys: string[] = [];
+  key2 = key2.replace(/:[^/]+/g, (token) => {
+    keys.push(token);
+    return tokenGroup(keys.length - 1, '[^/]+');
+  });
+
+  const values = new RegExp('^' + key2 + '$').exec(key1);
+  if (!values) {
     return '';
   }
+  const index = keys.indexOf(`:${pathVar}`);
+  if (index === -1) {
+    return '';
+  }
+  return tokenValue(values, index);
 }
 
 function keyGet2Func(...args: any[]): string {
@@ -140,7 +164,11 @@ function keyMatch3(key1: string, key2: string): boolean {
     if (!key2.includes('/{')) {
       break;
     }
-    key2 = key2.replace(regexp, '$1[^/]+$2');
+    const replaced = key2.replace(regexp, '$1[^/]+$2');
+    if (replaced === key2) {
+      break;
+    }
+    key2 = replaced;
   }
 
   return regexMatch(key1, '^' + key2 + '$');
@@ -164,60 +192,24 @@ function keyMatch4(key1: string, key2: string): boolean {
   key2 = key2.replace(/\/\*/g, '/.*');
 
   const tokens: string[] = [];
-  let j = -1;
-  for (let i = 0; i < key2.length; i++) {
-    const c = key2.charAt(i);
-    if (c === '{') {
-      j = i;
-    } else if (c === '}') {
-      tokens.push(key2.substring(j, i + 1));
-    }
-  }
+  key2 = key2.replace(/\{[^/]+?\}/g, (token) => {
+    tokens.push(token);
+    return tokenGroup(tokens.length - 1, '[^/]+');
+  });
 
-  let regexp = new RegExp(/(.*){[^/]+}(.*)/g);
-
-  for (;;) {
-    if (!key2.includes('/{')) {
-      break;
-    }
-    key2 = key2.replace(regexp, '$1([^/]+)$2');
-  }
-
-  regexp = new RegExp('^' + key2 + '$');
-
-  let values: RegExpExecArray | null | string[] = regexp.exec(key1);
-
+  const values = new RegExp('^' + key2 + '$').exec(key1);
   if (!values) {
     return false;
   }
 
-  values = values.slice(1);
-
-  if (tokens.length !== values.length) {
-    throw new Error('KeyMatch4: number of tokens is not equal to number of values');
-  }
-
-  const m = new Map<string, string[]>();
-  tokens.forEach((n, index) => {
-    const key = tokens[index];
-    let v = m.get(key);
-    if (!v) {
-      v = [];
-    }
-
-    if (values) {
-      v.push(values[index]);
-    }
-    m.set(key, v);
-  });
-
-  for (const value of m.values()) {
-    if (value.length > 1) {
-      for (let i = 1; i < values.length; i++) {
-        if (values[i] !== values[0]) {
-          return false;
-        }
-      }
+  const m = new Map<string, string>();
+  for (let i = 0; i < tokens.length; i++) {
+    const value = tokenValue(values, i);
+    const first = m.get(tokens[i]);
+    if (first === undefined) {
+      m.set(tokens[i], value);
+    } else if (first !== value) {
+      return false;
     }
   }
 
@@ -248,7 +240,11 @@ function KeyMatch5(key1: string, key2: string): boolean {
     if (!key2.includes('/{')) {
       break;
     }
-    key2 = key2.replace(regexp, '$1[^/]+$2');
+    const replaced = key2.replace(regexp, '$1[^/]+$2');
+    if (replaced === key2) {
+      break;
+    }
+    key2 = replaced;
   }
 
   return regexMatch(key1, '^' + key2 + '$');
@@ -286,7 +282,6 @@ function ipMatch(ip1: string, ip2: string): boolean {
     return ip.cidrSubnet(ip2).contains(ip1);
   } else {
     if (!(ip.isV4Format(ip2) || ip.isV6Format(ip2))) {
-      console.log(ip2);
       throw new Error('invalid argument: ip2 in ipMatch() function is not an IP address.');
     }
     return ip.isEqual(ip1, ip2);

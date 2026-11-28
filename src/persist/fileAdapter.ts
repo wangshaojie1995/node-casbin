@@ -1,3 +1,19 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 import { Adapter } from './adapter';
 import { Model } from '../model';
 import { Helper } from './helper';
@@ -34,11 +50,11 @@ export class FileAdapter implements Adapter {
   private async loadPolicyFile(model: Model, handler: (line: string, model: Model) => void): Promise<void> {
     const bodyBuf = await (this.fs ? this.fs : mustGetDefaultFileSystem()).readFileSync(this.filePath);
     const lines = bodyBuf.toString().split('\n');
-    lines.forEach((n: string, index: number) => {
-      if (!n) {
+    lines.forEach((line: string) => {
+      if (!line || line.trim().startsWith('#')) {
         return;
       }
-      handler(n, model);
+      handler(line, model);
     });
   }
 
@@ -53,36 +69,38 @@ export class FileAdapter implements Adapter {
     let result = '';
 
     const pList = model.model.get('p');
-    if (!pList) {
-      return false;
-    }
-    pList.forEach((n) => {
-      n.policy.forEach((m) => {
-        result += n.key + ', ';
-        result += arrayToString(m);
-        result += '\n';
+    if (pList) {
+      pList.forEach((n) => {
+        n.policy.forEach((m) => {
+          result += n.key + ', ';
+          result += arrayToString(m.map((element) => this.escapeCsv(element)));
+          result += '\n';
+        });
       });
-    });
+    }
 
     const gList = model.model.get('g');
-    if (!gList) {
-      return false;
-    }
-    gList.forEach((n) => {
-      n.policy.forEach((m) => {
-        result += n.key + ', ';
-        result += arrayToString(m.map((element) => this.escapeCsv(element)));
-        result += '\n';
+    if (gList) {
+      gList.forEach((n) => {
+        n.policy.forEach((m) => {
+          result += n.key + ', ';
+          result += arrayToString(m.map((element) => this.escapeCsv(element)));
+          result += '\n';
+        });
       });
-    });
+    }
 
     await this.savePolicyFile(result.trim());
     return true;
   }
 
   private escapeCsv(value: string): string {
-    // If the value contains a comma, wrap it in double quotes and escape any existing double quotes
-    if (value.includes(',')) {
+    // Policy lines are loaded one line at a time, so a line break would start another rule.
+    if (/[\r\n]/.test(value)) {
+      throw new Error(`invalid policy field ${JSON.stringify(value)}: line breaks are not allowed`);
+    }
+    // If the value contains a comma or a double quote, wrap it in double quotes and escape any existing double quotes
+    if (value.includes(',') || value.includes('"')) {
       return `"${value.replace(/"/g, '""')}"`;
     }
     return value;

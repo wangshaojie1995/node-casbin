@@ -1,16 +1,19 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import { RoleManager } from './roleManager';
 import { getLogger, logPrint } from '../log';
@@ -29,6 +32,22 @@ function loadOrDefault<K, V>(map: Map<K, V>, key: K, value: V): V {
     return value;
   }
   return read;
+}
+
+// toleratingMatchingFunc wraps a matching function so that a name always matches
+// itself and an invalid pattern, e.g. a malformed regular expression in one rule,
+// matches nothing else instead of making every lookup fail.
+function toleratingMatchingFunc(fn: MatchingFunc): MatchingFunc {
+  return (str: string, pattern: string): boolean => {
+    if (str === pattern) {
+      return true;
+    }
+    try {
+      return fn(str, pattern);
+    } catch {
+      return false;
+    }
+  };
 }
 
 /**
@@ -163,9 +182,9 @@ export class DefaultRoleManager implements RoleManager {
   public async addMatchingFunc(name: string | MatchingFunc, fn?: MatchingFunc): Promise<void> {
     this.hasPattern = true;
     if (typeof name === 'string' && fn) {
-      this.matchingFunc = fn;
+      this.matchingFunc = toleratingMatchingFunc(fn);
     } else if (typeof name === 'function') {
-      this.matchingFunc = name;
+      this.matchingFunc = toleratingMatchingFunc(name);
     } else {
       throw new Error('error: domain should be 1 parameter');
     }
@@ -178,7 +197,25 @@ export class DefaultRoleManager implements RoleManager {
    */
   public async addDomainMatchingFunc(fn: MatchingFunc): Promise<void> {
     this.hasDomainPattern = true;
-    this.domainMatchingFunc = fn;
+    this.domainMatchingFunc = toleratingMatchingFunc(fn);
+  }
+
+  /**
+   * match determines whether the domain str is covered by the domain pattern used
+   * in a policy or grouping rule. Without a domain matching function registered,
+   * only an exact match counts, which keeps the default behaviour unchanged.
+   *
+   * @param str the concrete domain, e.g. "tenant1"
+   * @param pattern the domain written in the rule, e.g. "*"
+   */
+  public match(str: string, pattern: string): boolean {
+    if (str === pattern) {
+      return true;
+    }
+    if (this.hasDomainPattern) {
+      return this.domainMatchingFunc(str, pattern);
+    }
+    return false;
   }
 
   /**
@@ -320,6 +357,51 @@ export class DefaultRoleManager implements RoleManager {
   }
 
   /**
+   * getImplicitRoles gets the roles that a subject inherits, directly or through other
+   * roles. Compared to getRoles(), which only walks one hop, this follows the whole
+   * hierarchy, up to maxHierarchyLevel hops.
+   * domain is a prefix to the roles.
+   */
+  public async getImplicitRoles(name: string, ...domain: string[]): Promise<string[]> {
+    if (domain.length === 0) {
+      domain = [DEFAULT_DOMAIN];
+    } else if (domain.length > 1) {
+      throw new Error('error: domain should be 1 parameter');
+    }
+
+    // The role graph only has to be resolved once for the whole traversal.
+    const allRoles = this.generateTempRoles(domain[0]);
+
+    const res: string[] = [];
+    // Seeded with the subject so that a cycle back to it does not report the subject as
+    // one of its own roles, and so that the traversal terminates.
+    const roleSet = new Set<string>([name]);
+    let current = [name];
+
+    for (let level = 0; level < this.maxHierarchyLevel && current.length > 0; level++) {
+      const next: string[] = [];
+      for (const n of current) {
+        if (!allRoles.hasRole(n, this.matchingFunc)) {
+          continue;
+        }
+        allRoles
+          .createRole(n, this.matchingFunc)
+          .getRoles()
+          .forEach((r) => {
+            if (!roleSet.has(r)) {
+              roleSet.add(r);
+              res.push(r);
+              next.push(r);
+            }
+          });
+      }
+      current = next;
+    }
+
+    return res;
+  }
+
+  /**
    * getUsers gets the users that inherits a subject.
    * domain is an unreferenced parameter here, may be used in other implementations.
    */
@@ -351,5 +433,49 @@ export class DefaultRoleManager implements RoleManager {
         logPrint(n.toString());
       });
     }
+  }
+
+  /**
+   * getDomains gets domains that a user has.
+   */
+  public async getDomains(name: string): Promise<string[]> {
+    const domains: string[] = [];
+    this.allDomains.forEach((roles, domain) => {
+      // Skip the default domain if there are other domains
+      if (domain === DEFAULT_DOMAIN && this.allDomains.size > 1) {
+        return;
+      }
+      const role = roles.get(name);
+      if (role) {
+        // Check if role has any roles it inherits OR if any other role inherits from it
+        const hasRoles = role.getRoles().length > 0;
+        const hasUsers = this.hasUserForRole(roles, name);
+        if (hasRoles || hasUsers) {
+          domains.push(domain);
+        }
+      }
+    });
+    return domains;
+  }
+
+  /**
+   * getAllDomains gets all domains.
+   */
+  public async getAllDomains(): Promise<string[]> {
+    const domains = Array.from(this.allDomains.keys());
+    // Filter out the default domain if there are other domains
+    if (domains.length > 1) {
+      return domains.filter((d) => d !== DEFAULT_DOMAIN);
+    }
+    return domains;
+  }
+
+  private hasUserForRole(roles: Roles, name: string): boolean {
+    for (const role of roles.values()) {
+      if (role.hasDirectRole(name)) {
+        return true;
+      }
+    }
+    return false;
   }
 }

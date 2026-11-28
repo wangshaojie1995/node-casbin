@@ -1,16 +1,19 @@
-// Copyright 2018 The Casbin Authors. All Rights Reserved.
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
 //
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
+//   https://www.apache.org/licenses/LICENSE-2.0
 //
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
 
 import { InternalEnforcer } from './internalEnforcer';
 import { MatchingFunction } from './model';
@@ -277,6 +280,31 @@ export class ManagementEnforcer extends InternalEnforcer {
   }
 
   /**
+   * addPoliciesEx adds authorization rules to the current policy.
+   * If a rule already exists, the function will skip it and continue to add the remaining rules.
+   * The function returns true if at least one rule was added successfully.
+   *
+   * @param rules the "p" policy rules, ptype "p" is implicitly used.
+   * @return succeeds or not.
+   */
+  public async addPoliciesEx(rules: string[][]): Promise<boolean> {
+    return this.addNamedPoliciesEx('p', rules);
+  }
+
+  /**
+   * addNamedPoliciesEx adds authorization rules to the current named policy.
+   * If a rule already exists, the function will skip it and continue to add the remaining rules.
+   * The function returns true if at least one rule was added successfully.
+   *
+   * @param ptype the policy type, can be "p", "p2", "p3", ..
+   * @param rules the "p" policy rules.
+   * @return succeeds or not.
+   */
+  public async addNamedPoliciesEx(ptype: string, rules: string[][]): Promise<boolean> {
+    return this.addPoliciesInternalEx('p', ptype, rules, true);
+  }
+
+  /**
    * updatePolicy updates an authorization rule from the current policy.
    * If the rule not exists, the function returns false.
    * Otherwise the function returns true by changing it to the new rule.
@@ -442,6 +470,31 @@ export class ManagementEnforcer extends InternalEnforcer {
   }
 
   /**
+   * addGroupingPoliciesEx adds role inheritance rules to the current policy.
+   * If a rule already exists, the function will skip it and continue to add the remaining rules.
+   * The function returns true if at least one rule was added successfully.
+   *
+   * @param rules the "g" policy rules, ptype "g" is implicitly used.
+   * @return succeeds or not.
+   */
+  public async addGroupingPoliciesEx(rules: string[][]): Promise<boolean> {
+    return this.addNamedGroupingPoliciesEx('g', rules);
+  }
+
+  /**
+   * addNamedGroupingPoliciesEx adds named role inheritance rules to the current policy.
+   * If a rule already exists, the function will skip it and continue to add the remaining rules.
+   * The function returns true if at least one rule was added successfully.
+   *
+   * @param ptype the policy type, can be "g", "g2", "g3", ..
+   * @param rules the "g" policy rules.
+   * @return succeeds or not.
+   */
+  public async addNamedGroupingPoliciesEx(ptype: string, rules: string[][]): Promise<boolean> {
+    return this.addPoliciesInternalEx('g', ptype, rules, true);
+  }
+
+  /**
    * removeGroupingPolicy removes a role inheritance rule from the current policy.
    *
    * @param params the "g" policy rule, ptype "g" is implicitly used.
@@ -538,29 +591,33 @@ export class ManagementEnforcer extends InternalEnforcer {
    */
   public async addFunction(name: string, func: MatchingFunction): Promise<void> {
     this.fm.addFunction(name, func);
+    this.bumpPolicyVersion();
+  }
+  public async selfAddPolicy(sec: string, ptype: string, rule: string[]): Promise<boolean> {
+    return this.addPolicyWithoutNotify(sec, ptype, rule);
   }
 
-  public async selfAddPolicy(sec: string, ptype: string, rule: string[]): Promise<boolean> {
-    return this.addPolicyInternal(sec, ptype, rule, false);
+  public async selfAddPolicies(sec: string, ptype: string, rules: string[][]): Promise<boolean> {
+    return this.addPoliciesWithoutNotify(sec, ptype, rules);
   }
 
   public async selfRemovePolicy(sec: string, ptype: string, rule: string[]): Promise<boolean> {
-    return this.removePolicyInternal(sec, ptype, rule, false);
+    return this.removePolicyWithoutNotify(sec, ptype, rule);
   }
 
-  public async selfRemoveFilteredPolicy(sec: string, ptype: string, fieldIndex: number, fieldValues: string[]): Promise<boolean> {
-    return this.removeFilteredPolicyInternal(sec, ptype, fieldIndex, fieldValues, false);
+  public async selfRemovePolicies(sec: string, ptype: string, rules: string[][]): Promise<boolean> {
+    return this.removePoliciesWithoutNotify(sec, ptype, rules);
+  }
+
+  public async selfRemoveFilteredPolicy(sec: string, ptype: string, fieldIndex: number, ...fieldValues: string[]): Promise<boolean> {
+    return this.removeFilteredPolicyWithoutNotify(sec, ptype, fieldIndex, fieldValues);
   }
 
   public async selfUpdatePolicy(sec: string, ptype: string, oldRule: string[], newRule: string[]): Promise<boolean> {
-    return this.updatePolicyInternal(sec, ptype, oldRule, newRule, false);
+    return this.updatePolicyWithoutNotify(sec, ptype, oldRule, newRule);
   }
 
-  public async selfAddPolicies(sec: string, ptype: string, rule: string[][]): Promise<boolean> {
-    return this.addPoliciesInternal(sec, ptype, rule, false);
-  }
-
-  public async selfRemovePolicies(sec: string, ptype: string, rule: string[][]): Promise<boolean> {
-    return this.removePoliciesInternal(sec, ptype, rule, false);
+  public async selfUpdatePolicies(sec: string, ptype: string, oldRules: string[][], newRules: string[][]): Promise<boolean> {
+    return this.updatePoliciesWithoutNotify(sec, ptype, oldRules, newRules);
   }
 }
